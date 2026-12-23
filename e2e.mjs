@@ -12,7 +12,9 @@
 //              bouton « Commander » actif. On s'arrête là. Chaque matin.
 //   commande : idem, puis VRAIE commande par virement, page de confirmation,
 //              et annulation par le site (netsolution-commande-robot.php), qui
-//              confirme point relais et e-mails envoyés. Chaque lundi.
+//              confirme point relais et e-mails envoyés. Puis essai de TOUS les
+//              autres moyens de paiement (paiements.mjs) : carte, Apple Pay,
+//              Google Pay, Link, PayPal, sans aucun débit. Chaque lundi.
 //
 // Les balises Google sont bloquées : pas de fausse vente dans Google Ads.
 // Un échec n'est retenu qu'après une seconde tentative complète (3 min plus tard).
@@ -20,6 +22,7 @@
 import { chromium, devices } from 'playwright';
 import { mkdirSync } from 'node:fs';
 import { gh, envoyer, heure } from './commun.mjs';
+import { essayerPaiements } from './paiements.mjs';
 
 const SITE = 'https://chateausaintlouis.fr';
 const MODE = process.env.E2E_MODE === 'commande' ? 'commande' : 'parcours';
@@ -151,6 +154,42 @@ async function parcourir(essai) {
   return resultat;
 }
 
+/** Tous les moyens de paiement ; un échec n'est retenu qu'après un second essai. */
+async function controlerPaiements() {
+  const note = (m) => console.log(m);
+  const lancer = async (seuls) => {
+    const b = await chromium.launch();
+    try {
+      return await essayerPaiements(b, devices['Pixel 7'], { secret: process.env.ROBOT_SECRET || '', note, captures: CAPTURES, seuls });
+    } finally {
+      await b.close();
+    }
+  };
+  let bilan = await lancer(null);
+  const rates = bilan.filter((x) => !x.ok).map((x) => x.nom);
+  if (rates.length) {
+    console.log(`second essai dans 3 minutes : ${rates.join(', ')}`);
+    await new Promise((s) => setTimeout(s, 180000));
+    const second = await lancer(rates);
+    bilan = bilan.map((x) => second.find((y) => y.nom === x.nom) || x);
+  }
+  const pannes = bilan.filter((x) => !x.ok);
+  const noms = pannes.map((x) => x.nom).join(', ');
+  const detail = bilan.map((x) => `${x.ok ? 'OK' : 'EN PANNE'} - ${x.nom} : ${x.detail}`).join('\n');
+  const ticket = (await gh('/issues?state=open&labels=paiement&per_page=1'))[0];
+  if (pannes.length) {
+    const corps = `Essai des moyens de paiement du ${heure()}, deux échecs de suite pour : ${noms}.\n\n${detail}`;
+    if (ticket) await gh(`/issues/${ticket.number}/comments`, { method: 'POST', body: JSON.stringify({ body: corps }) });
+    else await gh('/issues', { method: 'POST', body: JSON.stringify({ title: `Moyen de paiement en panne : ${noms}`, body: corps, labels: ['paiement'] }) });
+    await envoyer(`ALERTE chateausaintlouis.fr : paiement en panne (${noms})`, `${corps}\n\nCaptures d'écran : https://github.com/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`);
+    process.exitCode = 1;
+  } else if (ticket) {
+    await gh(`/issues/${ticket.number}/comments`, { method: 'POST', body: JSON.stringify({ body: `Tous les moyens de paiement fonctionnent de nouveau le ${heure()}.\n\n${detail}` }) });
+    await gh(`/issues/${ticket.number}`, { method: 'PATCH', body: JSON.stringify({ state: 'closed' }) });
+    await envoyer('RETABLI chateausaintlouis.fr : tous les moyens de paiement fonctionnent', detail);
+  }
+}
+
 async function main() {
   console.log(`mode ${MODE}`);
   let r = await parcourir(1);
@@ -175,6 +214,7 @@ async function main() {
     await envoyer('RETABLI chateausaintlouis.fr : la prise de commande fonctionne de nouveau', `Parcours complet réussi le ${heure()} :\n\n${detail}`);
   }
   if (!r.ok) process.exitCode = 1; // une fois par jour au plus : l'échec est visible dans GitHub
+  if (MODE === 'commande') await controlerPaiements(); // même si le virement a échoué
 }
 
 main().catch((e) => { console.error(e); process.exitCode = 1; });

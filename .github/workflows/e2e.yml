@@ -3,7 +3,10 @@ name: Parcours d'achat
 on:
   schedule:
     - cron: '20 5 * * *'   # chaque matin (7 h 20 en été, 6 h 20 en hiver) : parcours jusqu'au bouton « Commander »
-    - cron: '40 5 * * 1'   # chaque lundi : vraie commande par virement, puis annulation
+    - cron: '40 5 * * 1'   # chaque lundi : vraie commande par virement, puis tous les moyens de paiement, tout est annulé
+  push:                    # robot modifié : on vérifie aussitôt qu'il fonctionne encore
+    branches: [main]
+    paths: [e2e.mjs, paiements.mjs, .github/workflows/e2e.yml]
   workflow_dispatch:
     inputs:
       mode:
@@ -23,7 +26,7 @@ concurrency:
 jobs:
   parcours:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -33,7 +36,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Parcours
         env:
-          E2E_MODE: ${{ github.event.schedule == '40 5 * * 1' && 'commande' || inputs.mode || 'parcours' }}
+          E2E_MODE: ${{ (github.event.schedule == '40 5 * * 1' || github.event_name == 'push') && 'commande' || inputs.mode || 'parcours' }}
           ROBOT_SECRET: ${{ secrets.ROBOT_SECRET }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GMAIL_USER: ${{ secrets.GMAIL_USER }}

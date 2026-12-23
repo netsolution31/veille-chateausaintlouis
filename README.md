@@ -10,6 +10,14 @@ certificat HTTPS et expiration du nom de domaine.
   un par semaine.
 - Lundi matin : bilan de la semaine. S'il n'arrive pas, la veille s'est arrêtée.
 
+- Chaque matin : parcours d'achat dans un vrai navigateur, jusqu'au bouton « Commander ».
+- Chaque lundi : vraie commande par virement, puis essai de tous les autres moyens
+  de paiement (carte, Apple Pay, Google Pay, Link, PayPal) sans aucun débit ;
+  toutes ces commandes sont annulées. Un moyen en panne ouvre un ticket
+  « paiement » et envoie une alerte qui le nomme. Limite : la fenêtre d'Apple Pay
+  ou de Google Pay sur l'appareil du client ne peut pas être ouverte par un robot.
+- Même essai complet à chaque modification du robot.
+
 Secrets requis : `GMAIL_USER` et `GMAIL_APP_PASSWORD` (mot de passe
 d'application Google). Aucun identifiant du site n'est stocké ici.
 
