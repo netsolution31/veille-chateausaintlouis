@@ -33,7 +33,10 @@ const ADRESSE = {
   first_name: 'TEST', last_name: 'Veille ne pas expedier', address_1: '380 chemin du Bois Vieux',
   city: 'Labastide-Saint-Pierre', postcode: '82370', country: 'FR',
 };
-const EMAIL = 'fcastellani31+testcommande@gmail.com';
+// Des points placés au hasard : Gmail les ignore (même boîte), mais Stripe voit un
+// nouvel acheteur. Sans cela, dès le deuxième passage, l'inscription à Link n'est plus
+// affichée et son blocage du téléphone (23/12/2026) ne serait plus contrôlé.
+const EMAIL = [...'fcastellani31'].map((l, i) => (i && Math.random() < 0.5 ? '.' : '') + l).join('') + '+testcommande@gmail.com';
 const TEL = '0650938825';
 
 const exiger = (vrai, message) => { if (!vrai) throw new Error(message); };
