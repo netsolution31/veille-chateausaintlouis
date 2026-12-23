@@ -8,6 +8,10 @@
 //   Apple Pay, Google Pay, Link  boutons masqués sans point relais et présents avec ; commande
 //                                refusée proprement sans relais ; puis commande payée avec une
 //                                adresse de livraison SANS téléphone, comme l'envoie Apple Pay
+//   Apple Pay et Google Pay à la commande
+//                                bouton proposé par Stripe une fois le point relais choisi, puis UN
+//                                appui dessus doit mener à la page de confirmation, sans autre clic
+//                                (seule la fenêtre d'Apple ou de Google est remplacée par une doublure)
 //   PayPal                       en réel : « Continuer sur PayPal » enregistre la commande et mène à la
 //                                page de paiement paypal.com ; on s'arrête là, commande annulée
 //   comptes                      encaissement Stripe actif, domaine validé pour chaque portefeuille
@@ -141,6 +145,74 @@ async function essaiCarte(p, secret) {
   return controlerEtAnnuler(Number(u.pathname.match(/order-received\/(\d+)/)[1]), u.searchParams.get('key'), 'stripe_cc', secret);
 }
 
+/**
+ * Remplace la bibliothèque de Stripe par une doublure : seul ce que fait la
+ * fenêtre d'Apple ou de Google est imité (le client valide, une carte d'essai
+ * revient). Le bouton, le module et la page de commande restent les vrais.
+ */
+function doublureStripe() {
+  const element = (type) => {
+    const suivis = {}; let bouton;
+    const dire = (nom, e) => (suivis[nom] || []).forEach((f) => f(e));
+    const el = {
+      on(n, f) { (suivis[n] ||= []).push(f); return el; },
+      once(n, f) { return el.on(n, f); },
+      off(n, f) { suivis[n] = (suivis[n] || []).filter((x) => x !== f); return el; },
+      update() {}, focus() {}, blur() {}, clear() {}, collapse() {},
+      mount(ou) {
+        const hote = typeof ou === 'string' ? document.querySelector(ou) : ou;
+        if (type === 'expressCheckout' && hote) {
+          bouton = document.createElement('button');
+          bouton.type = 'button'; bouton.className = 'robot-portefeuille'; bouton.textContent = 'Portefeuille (essai)';
+          bouton.onclick = () => dire('click', { resolve: () => setTimeout(() => dire('confirm', { paymentFailed() {} }), 300), reject() {} });
+          hote.append(bouton);
+        }
+        setTimeout(() => dire('ready', { availablePaymentMethods: { applePay: true, googlePay: true, link: false } }), 50);
+      },
+      unmount() { bouton?.remove(); }, destroy() { bouton?.remove(); },
+    };
+    return el;
+  };
+  const refus = async () => ({ error: { message: 'doublure' } });
+  window.Stripe = Object.assign(() => ({
+    elements: () => { const faits = {}; return { create: (t) => (faits[t] = element(t)), getElement: (t) => faits[t] || null, update() {}, on() {}, off() {}, submit: async () => ({}), fetchUpdates: async () => ({}) }; },
+    createPaymentMethod: async () => ({ paymentMethod: { id: 'pm_card_visa', type: 'card', card: { brand: 'visa', display_brand: 'visa', last4: '4242' }, billing_details: {} } }),
+    createToken: refus, createSource: refus, confirmCardPayment: refus, confirmPayment: refus, retrievePaymentIntent: refus,
+    paymentRequest: () => ({ canMakePayment: async () => null, on() {}, off() {}, update() {} }),
+    registerAppInfo() {}, _registerWrapper() {},
+  }), { version: 3 });
+}
+
+/** À la page de commande : bouton proposé par Stripe, puis appui jusqu'à la page de confirmation. */
+async function essaiPortefeuilleCommande(p, mode, secret) {
+  await remplirPanier(p);
+  await ouvrir(p, '/checkout/', '.wc-block-components-checkout-place-order-button');
+  await choisirRelais(p);
+  const choix = `input[value="${mode}"]`;
+  await p.waitForSelector(choix, { timeout: 30000 }).catch(() => { throw new Error('mode absent de la page de commande alors que le point relais est choisi'); });
+  await p.check(choix);
+  await p.waitForFunction(() => [...document.querySelectorAll('.wc-stripe-blocks-payment-method-content iframe')].some((e) => e.offsetHeight > 20), null, { timeout: 25000 })
+    .catch(() => { throw new Error('bouton absent sous le mode choisi, à la page de commande'); });
+
+  await p.addInitScript(doublureStripe);
+  await ouvrir(p, '/checkout/', '.wc-block-components-checkout-place-order-button');
+  if (await p.locator('#shipping-phone').isVisible().catch(() => false)) await p.fill('#shipping-phone', TEL);
+  await p.check(choix, { timeout: 30000 });
+  const cgv = p.locator('#terms-and-conditions');
+  if (await cgv.count()) await cgv.check();
+  await p.waitForTimeout(1500);
+  // Un seul appui, comme le client : la commande doit partir sans « Commander ».
+  await p.click('.wc-stripe-blocks-payment-method-content .robot-portefeuille');
+  try {
+    await p.waitForURL(/order-received\/(\d+)/, { timeout: 45000, waitUntil: 'domcontentloaded' });
+  } catch {
+    const avis = await p.locator('.wc-block-components-notice-banner.is-error, .wc-block-components-validation-error').allInnerTexts();
+    throw new Error('pas de page de confirmation après la validation du paiement : ' + (avis.join(' / ').slice(0, 250) || 'aucun message affiché'));
+  }
+  const u = new URL(p.url());
+  return controlerEtAnnuler(Number(u.pathname.match(/order-received\/(\d+)/)[1]), u.searchParams.get('key'), mode, secret);
+}
+
 async function essaiPortefeuille(p, mode, secret) {
   await remplirPanier(p);
   await ouvrir(p, '/panier/', '.wc-block-cart__submit-button');
@@ -213,6 +285,7 @@ export async function essayerPaiements(b, telephone, { secret, note, captures, s
     ['Comptes réels', null, () => essaiComptes(secret)],
     ['Carte bancaire', true, (p) => essaiCarte(p, secret)],
     ...PORTEFEUILLES.map(([mode, nom]) => [nom, true, (p) => essaiPortefeuille(p, mode, secret)]),
+    ...PORTEFEUILLES.filter(([m]) => m !== 'stripe_link_checkout').map(([mode, nom]) => [`${nom} à la commande`, true, (p) => essaiPortefeuilleCommande(p, mode, secret)]),
     ['PayPal', false, (p) => essaiPaypal(p, secret)],
   ].filter(([nom]) => !seuls || seuls.includes(nom));
   const bilan = [];
@@ -226,7 +299,7 @@ export async function essayerPaiements(b, telephone, { secret, note, captures, s
       if (fictif !== null) {
         // Profil « ordinateur » pour les portefeuilles : un Chrome de téléphone Android
         // ne propose jamais Apple Pay, son bouton ne pourrait donc pas être contrôlé.
-        const portefeuille = PORTEFEUILLES.some(([, n]) => n === nom);
+        const portefeuille = PORTEFEUILLES.some(([, n]) => nom.startsWith(n));
         c = await b.newContext({ ...(portefeuille ? {} : telephone), locale: 'fr-FR' });
         // Visiteur qui a déjà répondu « oui » à la question d'âge.
         await c.addCookies([{ name: 'nis_age_ok', value: '1', url: SITE }]);

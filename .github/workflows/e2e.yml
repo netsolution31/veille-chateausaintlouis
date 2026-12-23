@@ -26,7 +26,9 @@ concurrency:
 jobs:
   parcours:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
+    outputs:
+      autre_machine: ${{ steps.essai.outputs.autre_machine }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -35,6 +37,7 @@ jobs:
       - run: npm install --no-save --no-audit --no-fund nodemailer@6 playwright@1.63.0
       - run: npx playwright install --with-deps chromium
       - name: Parcours
+        id: essai
         env:
           E2E_MODE: ${{ (github.event.schedule == '40 5 * * 1' || github.event_name == 'push') && 'commande' || inputs.mode || 'parcours' }}
           ROBOT_SECRET: ${{ secrets.ROBOT_SECRET }}
@@ -52,5 +55,40 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: captures
+          path: captures/
+          retention-days: 14
+
+  # Première machine refusée par la protection du site : tout refaire sur une autre.
+  autre-machine:
+    needs: parcours
+    if: always() && needs.parcours.outputs.autre_machine == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --no-save --no-audit --no-fund nodemailer@6 playwright@1.63.0
+      - run: npx playwright install --with-deps chromium
+      - name: Parcours
+        env:
+          DERNIERE_MACHINE: '1'
+          E2E_MODE: ${{ (github.event.schedule == '40 5 * * 1' || github.event_name == 'push') && 'commande' || inputs.mode || 'parcours' }}
+          ROBOT_SECRET: ${{ secrets.ROBOT_SECRET }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          SITE_SMTP_HOST: ${{ secrets.SITE_SMTP_HOST }}
+          SITE_SMTP_PORT: ${{ secrets.SITE_SMTP_PORT }}
+          SITE_SMTP_USER: ${{ secrets.SITE_SMTP_USER }}
+          SITE_SMTP_PASS: ${{ secrets.SITE_SMTP_PASS }}
+          ALERTE_A: fcastellani31@gmail.com
+        run: node e2e.mjs
+      - name: Captures d'écran de l'échec
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: captures-autre-machine
           path: captures/
           retention-days: 14

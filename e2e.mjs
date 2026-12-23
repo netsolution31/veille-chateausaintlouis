@@ -18,9 +18,15 @@
 //
 // Les balises Google sont bloquées : pas de fausse vente dans Google Ads.
 // Un échec n'est retenu qu'après une seconde tentative complète (3 min plus tard).
+//
+// Machine filtrée (23 décembre 2026) : l'adresse que GitHub prête est parfois
+// refusée par la protection du site (HTTP 403 dès la fiche produit), alors que
+// les clients commandent normalement. La première machine n'alerte pas : elle
+// passe la main à une seconde (job « autre-machine »), qui refait tout et alerte
+// si l'échec se confirme. Une vraie panne est donc toujours signalée.
 
 import { chromium, devices } from 'playwright';
-import { mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import { gh, envoyer, heure } from './commun.mjs';
 import { essayerPaiements } from './paiements.mjs';
 
@@ -29,6 +35,14 @@ const MODE = process.env.E2E_MODE === 'commande' ? 'commande' : 'parcours';
 const FICHE = '/vin-fronton/chardonnay-bio-vin-blanc-sec/';
 const CAPTURES = 'captures';
 mkdirSync(CAPTURES, { recursive: true });
+
+/** Première machine seulement : demande l'essai sur une autre. Rend faux sur la seconde. */
+function passerLaMain(raison) {
+  if (process.env.DERNIERE_MACHINE === '1' || !process.env.GITHUB_OUTPUT) return false;
+  appendFileSync(process.env.GITHUB_OUTPUT, 'autre_machine=1\n');
+  console.log(`::warning::machine sans doute filtrée par le site, essai repris sur une autre : ${raison}`);
+  return true;
+}
 
 async function parcourir(essai) {
   const journal = [];
@@ -174,6 +188,7 @@ async function controlerPaiements() {
     bilan = bilan.map((x) => second.find((y) => y.nom === x.nom) || x);
   }
   const pannes = bilan.filter((x) => !x.ok);
+  if (pannes.length > 2 && pannes.every((x) => /HTTP 403|Failed to fetch|fetch failed|Timeout/i.test(x.detail)) && passerLaMain(pannes[0].detail)) return;
   const noms = pannes.map((x) => x.nom).join(', ');
   const detail = bilan.map((x) => `${x.ok ? 'OK' : 'EN PANNE'} - ${x.nom} : ${x.detail}`).join('\n');
   const ticket = (await gh('/issues?state=open&labels=paiement&per_page=1'))[0];
@@ -193,6 +208,7 @@ async function controlerPaiements() {
 async function main() {
   console.log(`mode ${MODE}`);
   let r = await parcourir(1);
+  if (!r.ok && /HTTP 403/.test(r.erreur) && passerLaMain(r.erreur)) return;
   if (!r.ok) {
     console.log('nouvelle tentative complète dans 3 minutes');
     await new Promise((s) => setTimeout(s, 180000));
