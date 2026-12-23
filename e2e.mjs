@@ -44,6 +44,13 @@ function passerLaMain(raison) {
   return true;
 }
 
+// Première ligne de l'erreur, plus ce qui a empêché le clic (élément posé dessus, bouton inactif…).
+function motif(e) {
+  const lignes = String(e.message).replace(/\u001b\[\d+m/g, '').split('\n').map((l) => l.replace(/^[\s-]+/, ''));
+  const gene = lignes.findLast((l) => /intercepts pointer events|element is (not|inert|outside)|HTTP ERROR/i.test(l));
+  return lignes[0] + (gene ? ` (${gene.slice(0, 200)})` : '');
+}
+
 async function parcourir(essai) {
   const journal = [];
   const t0 = Date.now();
@@ -158,7 +165,7 @@ async function parcourir(essai) {
     if (erreursJs.length) note('erreurs JavaScript (non bloquantes) : ' + erreursJs.join(' | '));
     resultat.ok = true;
   } catch (e) {
-    resultat.erreur = `${etape} : ${e.message.split('\n')[0]}`;
+    resultat.erreur = `${etape} : ${motif(e)}`;
     note('ÉCHEC ' + resultat.erreur);
     await p.screenshot({ path: `${CAPTURES}/echec-essai${essai}.png`, fullPage: true }).catch(() => {});
   } finally {
